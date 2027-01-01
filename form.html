@@ -123,6 +123,9 @@
     font: inherit; font-size: 16px; min-height: 44px; padding: 6px 14px; border-radius: 22px;
     border: 1px solid var(--accent); background: var(--accent-weak); color: var(--text); cursor: pointer;
   }
+  .more-date { margin-top: 12px; }
+  .more-date .row > button { flex: 0 0 auto; min-height: 52px; padding: 6px 12px; border: 1px solid var(--line); border-radius: 10px; background: #fff; color: var(--danger); font: inherit; font-size: 15px; cursor: pointer; }
+  .add-date { display: block; width: 100%; min-height: 48px; margin-top: 12px; padding: 8px; border: 1px solid var(--accent); border-radius: 10px; background: #fff; color: var(--text); font: inherit; font-size: 16px; font-weight: 700; cursor: pointer; }
   .date-note { font-size: 16px; font-weight: 700; margin-top: 8px; }
   .date-note.past { color: var(--danger); }
   .draft-note { background: var(--accent-weak); border: 1px solid var(--accent); border-radius: 12px; padding: 12px 14px; margin-bottom: 12px; font-size: 15px; }
@@ -166,6 +169,8 @@
     <label class="title" for="date">日付<span class="req">必須</span></label>
     <input type="date" id="date">
     <div id="dateNote" class="date-note hidden" aria-live="polite"></div>
+    <div id="moreDates"></div>
+    <button type="button" class="add-date" id="addDate">＋ 別の日も同じ内容で送る</button>
   </div>
 
   <div class="field" data-field="type">
@@ -254,7 +259,7 @@
   <button type="button" class="btn secondary" id="askSend">このまま送る</button>
 </div></div>
 
-<div class="overlay hidden" id="sending"><div class="center"><div class="spinner"></div>送信しています…<br><small style="color:var(--muted)">画面を閉じずにお待ちください</small></div></div>
+<div class="overlay hidden" id="sending"><div class="center"><div class="spinner"></div><span id="sendingText">送信しています…</span><br><small style="color:var(--muted)">画面を閉じずにお待ちください</small></div></div>
 
 <script>
 (() => {
@@ -391,15 +396,69 @@
     const d = new Date(Number(m[1]), Number(m[2]) - 1, Number(m[3]));
     return Number(m[2]) + '/' + Number(m[3]) + '（' + '日月火水木金土'[d.getDay()] + '）';
   }
-  function updateDateNote() {
-    const v = $('date').value;
+  function showDateNote(box, v) {
     const now = new Date();
     const today = now.getFullYear() + '-' + String(now.getMonth() + 1).padStart(2, '0') + '-' + String(now.getDate()).padStart(2, '0');
     const past = !!v && v < today;
     const year = v && v.slice(0, 4) !== today.slice(0, 4) ? Number(v.slice(0, 4)) + '年 ' : '';
-    $('dateNote').textContent = v ? year + dateLabel(v) + (past ? '　過ぎた日です。まちがいないか確かめてください。' : '') : '';
-    $('dateNote').classList.toggle('past', past);
-    $('dateNote').classList.toggle('hidden', !v);
+    box.textContent = v ? year + dateLabel(v) + (past ? '　過ぎた日です。まちがいないか確かめてください。' : '') : '';
+    box.classList.toggle('past', past);
+    box.classList.toggle('hidden', !v);
+  }
+  function updateDateNote() {
+    showDateNote($('dateNote'), $('date').value);
+    updateSubmitText();
+  }
+
+  // ───── 別の日も同じ内容で送る ─────
+  const MAX_DATES = 10;
+  const moreInputs = () => Array.from(document.querySelectorAll('#moreDates input'));
+  /** 入っている日付（早い順。同じ日は1つにまとめる） */
+  function getDates() {
+    const all = [$('date').value].concat(moreInputs().map(i => i.value)).filter(Boolean);
+    return all.filter((d, i) => all.indexOf(d) === i).sort();
+  }
+  function setDates(list) {
+    $('date').value = list[0] || '';
+    $('moreDates').innerHTML = '';
+    list.slice(1).forEach(addDateRow);
+    $('addDate').classList.toggle('hidden', list.length >= MAX_DATES);
+    updateDateNote();
+  }
+  function addDateRow(value) {
+    const wrap = document.createElement('div');
+    wrap.className = 'more-date';
+    const row = document.createElement('div');
+    row.className = 'row';
+    const input = document.createElement('input');
+    input.type = 'date';
+    input.value = value || '';
+    input.setAttribute('aria-label', '別の日付');
+    const del = document.createElement('button');
+    del.type = 'button';
+    del.textContent = '削除';
+    const note = document.createElement('div');
+    note.className = 'date-note hidden';
+    const refresh = () => { showDateNote(note, input.value); updateSubmitText(); };
+    ['input', 'change'].forEach(ev => input.addEventListener(ev, refresh));
+    del.addEventListener('click', () => {
+      wrap.remove();
+      $('addDate').classList.remove('hidden');
+      updateSubmitText();
+      saveDraft();
+    });
+    row.appendChild(input); row.appendChild(del);
+    wrap.appendChild(row); wrap.appendChild(note);
+    $('moreDates').appendChild(wrap);
+    refresh();
+  }
+  $('addDate').addEventListener('click', () => {
+    addDateRow('');
+    $('addDate').classList.toggle('hidden', moreInputs().length + 1 >= MAX_DATES);
+  });
+  function updateSubmitText() {
+    const n = getDates().length;
+    $('submitBtn').textContent = preparing ? '写真を準備しています…' : 'この内容で送る' + (n > 1 ? '（' + n + '日分）' : '');
   }
   ['input', 'change'].forEach(ev => $('date').addEventListener(ev, updateDateNote));
 
@@ -412,10 +471,10 @@
     if (sent) return;
     const v = {};
     DRAFT_IDS.forEach(id => { v[id] = $(id).value; });
-    if (!DRAFT_IDS.some(id => v[id].trim()) && !files.length) { clearDraft(); return; }
+    if (!DRAFT_IDS.some(id => v[id].trim()) && !getDates().length && !files.length) { clearDraft(); return; }
     try {
       localStorage.setItem(DRAFT_KEY, JSON.stringify({
-        at: Date.now(), v, escort: escortValue(), files: files.length,
+        at: Date.now(), v, dates: getDates(), escort: escortValue(), files: files.length,
         // 届いたか分からないまま閉じたあとに送り直しても、2件にならないように番号も残す
         // （添付があったときは中身を残せないので、'添付あり' として「中身が変わった」扱いにする）
         submissionId, maybeTwice, unsure: unsure === null ? null : files.length ? '添付あり' : unsure
@@ -428,6 +487,7 @@
     if (!d || !d.v) return;
     if (!(Date.now() - d.at < DRAFT_DAYS * 86400000)) { clearDraft(); return; }
     DRAFT_IDS.forEach(id => { $(id).value = d.v[id] || ''; });
+    if (Array.isArray(d.dates)) setDates(d.dates);
     const r = document.querySelector('input[name=escort][value="' + (d.escort === 'あり' ? 'あり' : 'なし') + '"]');
     r.checked = true;
     if (d.submissionId) submissionId = d.submissionId;
@@ -467,7 +527,7 @@
   function setPreparing(on) {
     preparing = on;
     $('submitBtn').disabled = on;
-    $('submitBtn').textContent = on ? '写真を準備しています…' : 'この内容で送る';
+    updateSubmitText();
     $('fileInput').disabled = on;
     $('addFileText').textContent = on ? '準備しています…' : '＋ 写真・PDFを追加';
   }
@@ -551,7 +611,7 @@
     const escort = ESCORT.indexOf(type) >= 0 ? escortValue() : '';
     return {
       user: $('user').value.trim().replace(/\s+/g, ' '),
-      date: $('date').value,
+      date: getDates()[0] || '',
       type,
       roundTrip: trip,
       start: trip ? '' : $('start').value,
@@ -580,8 +640,8 @@
     show('formError');
     window.scrollTo({ top: 0, behavior: 'smooth' });
   }
-  function summaryText(form) {
-    const lines = ['【種別】' + form.type, '【利用者】' + form.user + ' 様', '【日付】' + dateLabel(form.date)];
+  function summaryText(form, dates) {
+    const lines = ['【種別】' + form.type, '【利用者】' + form.user + ' 様', '【日付】' + dates.map(dateLabel).join('、')];
     if (form.roundTrip) {
       lines.push('【行き】' + ([form.goTime, form.goDetail].filter(Boolean).join(' ') || '無し'));
       if (form.escort) lines.push('【院内付き添い】' + form.escort);
@@ -614,42 +674,67 @@
     if (!idToken) { showFormError('LINEの確認ができませんでした。フォームを閉じて、もう一度開いてください。'); return; }
 
     const sendFiles = files.map(f => ({ name: f.name, mimeType: f.mimeType, data: f.data }));
-    const body = JSON.stringify([form, sendFiles]);
+    // 受付箱には1日ずつ送る（1日＝受付1件）。途中で止まったときは、届いた日を入力欄から外し、残りだけ送り直せるようにする
+    const dates = getDates();
+    const jobs = dates.map(date => {
+      const f = Object.assign({}, form, { date });
+      return { date, form: f, body: JSON.stringify([f, sendFiles]) };
+    });
     // 受付箱は、同じ番号の2回目を「もう受け付けた」とみなして保存しない。
-    // 届いたか分からないあとに中身を直したときは、番号を新しくして、直した内容も必ず届くようにする
-    const changed = unsure !== null && unsure !== body;
-    if (changed) { submissionId = newId(); maybeTwice = true; }
+    // 届いたか分からない日を中身が同じまま送り直すときだけ、前と同じ番号を使う（2件にならないように、その日を先に送る）。
+    // 中身を直したときは番号を新しくして、直した内容も必ず届くようにする
+    const again = jobs.findIndex(j => j.body === unsure);
+    if (again > 0) jobs.unshift(jobs.splice(again, 1)[0]);
+    if (unsure !== null && again < 0) maybeTwice = true;
 
     submitting = true;
     $('submitBtn').disabled = true;
     show('sending');
-    // 返事を待つあいだに画面を閉じられても、次に開いたとき「届いたか分からない」と分かるようにする
-    const before = unsure;
-    unsure = body;
-    saveDraft();
+    const arrived = [];
+    const fileNg = [];
+    let before = unsure;
     try {
-      const data = await post({ action: 'liffSubmit', idToken, submissionId, form, files: sendFiles }, SEND_LIMIT_MS,
-        '送信できませんでした。電波の良いところで、もう一度「この内容で送る」を押してください。');
+      for (const job of jobs) {
+        $('sendingText').textContent = '送信しています…' + (jobs.length > 1 ? '（' + jobs.length + '日分の' + (arrived.length + 1) + '日目）' : '');
+        before = unsure;
+        if (job.body !== unsure) submissionId = newId();
+        // 返事を待つあいだに画面を閉じられても、次に開いたとき「届いたか分からない」と分かるようにする
+        unsure = job.body;
+        saveDraft();
+        const data = await post({ action: 'liffSubmit', idToken, submissionId, form: job.form, files: sendFiles }, SEND_LIMIT_MS,
+          '送信できませんでした。電波の良いところで、もう一度「この内容で送る」を押してください。');
+        unsure = null;
+        arrived.push(job.date);
+        if (data.failed) fileNg.push(job.date);
+        if (arrived.length < jobs.length) { setDates(getDates().filter(d => d !== job.date)); saveDraft(); }
+      }
 
       sent = true;
       clearDraft();
       saveName(form.user);
-      $('doneSummary').textContent = summaryText(form);
-      $('doneNote').textContent = data.failed
-        ? '事務所で確認します。\n※添付のうち' + data.failed + '件は保存できませんでした。「続けて登録する」から、同じ利用者名と日付で、写真をもう一度付けて送ってください。'
-        : '事務所で確認します。';
-      if (maybeTwice) {
-        $('doneNote').textContent += '\n※直す前の内容も届いていることがあります。「予約の履歴」を見て、2件あれば事務所に伝えてください。';
+      $('doneSummary').textContent = summaryText(form, dates);
+      let note = (dates.length > 1 ? dates.length + '日分を送りました。' : '') + '事務所で確認します。';
+      if (fileNg.length) {
+        note += '\n※' + fileNg.map(dateLabel).join('、') + 'の添付に、保存できなかったものがあります。「続けて登録する」から、同じ利用者名と日付で、写真をもう一度付けて送ってください。';
       }
+      if (maybeTwice) {
+        note += '\n※直す前の内容も届いていることがあります。「予約の履歴」を見て、2件あれば事務所に伝えてください。';
+      }
+      $('doneNote').textContent = note;
       hide('formView'); hide('submitBar'); show('doneView');
       window.scrollTo(0, 0);
     } catch (err) {
       if (!err.noAnswer) unsure = before;   // 受付箱に断られた＝届いていない
+      if (arrived.length) saveName(form.user);
       saveDraft();
-      showFormError(err.message);
+      showFormError((arrived.length
+        ? arrived.map(dateLabel).join('、') + 'の分は届きました。\n残りは ' + getDates().map(dateLabel).join('、') + ' です。\n'
+          + (fileNg.length ? '（' + fileNg.map(dateLabel).join('、') + 'の添付に、保存できなかったものがあります）\n' : '')
+        : '') + err.message);
     } finally {
       submitting = false;
       $('submitBtn').disabled = false;
+      updateSubmitText();
       hide('sending');
     }
   });
@@ -662,7 +747,7 @@
     renderFiles();
     renderNames();
     updateType();
-    updateDateNote();
+    setDates([]);
     clearDraft();
     hide('draftNote');
     submissionId = newId();
