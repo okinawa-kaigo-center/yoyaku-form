@@ -123,6 +123,12 @@
     font: inherit; font-size: 16px; min-height: 44px; padding: 6px 14px; border-radius: 22px;
     border: 1px solid var(--accent); background: var(--accent-weak); color: var(--text); cursor: pointer;
   }
+  .date-note { font-size: 16px; font-weight: 700; margin-top: 8px; }
+  .date-note.past { color: var(--danger); }
+  .draft-note { background: var(--accent-weak); border: 1px solid var(--accent); border-radius: 12px; padding: 12px 14px; margin-bottom: 12px; font-size: 15px; }
+  .draft-note button { display: block; margin-top: 8px; min-height: 44px; font: inherit; font-weight: 700; padding: 6px 16px; border: 1px solid var(--line); border-radius: 10px; background: #fff; color: var(--text); cursor: pointer; }
+  .ask { background: #fff; border: 1px solid var(--line); border-radius: 12px; padding: 20px 16px; margin: 16px; max-width: 420px; box-shadow: 0 6px 24px rgba(0,0,0,.18); }
+  .ask p { margin: 0 0 16px; font-weight: 700; white-space: pre-wrap; }
   .overlay { position: fixed; inset: 0; background: rgba(255,255,255,.85); display: grid; place-items: center; z-index: 10; }
 </style>
 </head>
@@ -145,6 +151,10 @@
 <!-- 入力フォーム -->
 <main id="formView" class="hidden">
   <div id="formError" class="error hidden"></div>
+  <div id="draftNote" class="draft-note hidden">
+    <span id="draftText"></span>
+    <button type="button" id="draftClear">消して新しく書く</button>
+  </div>
 
   <div class="field" data-field="user">
     <label class="title" for="user">利用者名<span class="req">必須</span></label>
@@ -155,6 +165,7 @@
   <div class="field" data-field="date">
     <label class="title" for="date">日付<span class="req">必須</span></label>
     <input type="date" id="date">
+    <div id="dateNote" class="date-note hidden" aria-live="polite"></div>
   </div>
 
   <div class="field" data-field="type">
@@ -236,6 +247,12 @@
     <button type="button" class="btn secondary" id="closeBtn">閉じる</button>
   </div>
 </main>
+
+<div class="overlay hidden" id="askBox" role="dialog" aria-modal="true" aria-labelledby="askText"><div class="ask">
+  <p id="askText"></p>
+  <button type="button" class="btn" id="askBack">戻って書く</button>
+  <button type="button" class="btn secondary" id="askSend">このまま送る</button>
+</div></div>
 
 <div class="overlay hidden" id="sending"><div class="center"><div class="spinner"></div>送信しています…<br><small style="color:var(--muted)">画面を閉じずにお待ちください</small></div></div>
 
@@ -367,6 +384,75 @@
   })));
   document.querySelectorAll('input[name=escort]').forEach(r => r.addEventListener('change', updateEscort));
 
+  // ───── 日付の曜日と、過ぎた日の注意 ─────
+  function dateLabel(ymd) {
+    const m = String(ymd || '').match(/^(\d{4})-(\d{2})-(\d{2})$/);
+    if (!m) return '';
+    const d = new Date(Number(m[1]), Number(m[2]) - 1, Number(m[3]));
+    return Number(m[2]) + '/' + Number(m[3]) + '（' + '日月火水木金土'[d.getDay()] + '）';
+  }
+  function updateDateNote() {
+    const v = $('date').value;
+    const now = new Date();
+    const today = now.getFullYear() + '-' + String(now.getMonth() + 1).padStart(2, '0') + '-' + String(now.getDate()).padStart(2, '0');
+    const past = !!v && v < today;
+    const year = v && v.slice(0, 4) !== today.slice(0, 4) ? Number(v.slice(0, 4)) + '年 ' : '';
+    $('dateNote').textContent = v ? year + dateLabel(v) + (past ? '　過ぎた日です。まちがいないか確かめてください。' : '') : '';
+    $('dateNote').classList.toggle('past', past);
+    $('dateNote').classList.toggle('hidden', !v);
+  }
+  ['input', 'change'].forEach(ev => $('date').addEventListener(ev, updateDateNote));
+
+  // ───── 書きかけを残す（この端末の中だけ。写真・PDFは残さない） ─────
+  const DRAFT_KEY = 'formDraft';
+  const DRAFT_DAYS = 3;      // 利用者名が入るので、長くは残さない
+  const DRAFT_IDS = ['user', 'date', 'type', 'start', 'end', 'place', 'goTime', 'goDetail', 'back', 'memo'];
+  function clearDraft() { try { localStorage.removeItem(DRAFT_KEY); } catch (e) { /* 何もしない */ } }
+  function saveDraft() {
+    if (sent) return;
+    const v = {};
+    DRAFT_IDS.forEach(id => { v[id] = $(id).value; });
+    if (!DRAFT_IDS.some(id => v[id].trim()) && !files.length) { clearDraft(); return; }
+    try {
+      localStorage.setItem(DRAFT_KEY, JSON.stringify({
+        at: Date.now(), v, escort: escortValue(), files: files.length,
+        // 届いたか分からないまま閉じたあとに送り直しても、2件にならないように番号も残す
+        // （添付があったときは中身を残せないので、'添付あり' として「中身が変わった」扱いにする）
+        submissionId, maybeTwice, unsure: unsure === null ? null : files.length ? '添付あり' : unsure
+      }));
+    } catch (e) { /* 保存できない端末では何もしない */ }
+  }
+  function restoreDraft() {
+    let d = null;
+    try { d = JSON.parse(localStorage.getItem(DRAFT_KEY) || 'null'); } catch (e) { /* 何もしない */ }
+    if (!d || !d.v) return;
+    if (!(Date.now() - d.at < DRAFT_DAYS * 86400000)) { clearDraft(); return; }
+    DRAFT_IDS.forEach(id => { $(id).value = d.v[id] || ''; });
+    const r = document.querySelector('input[name=escort][value="' + (d.escort === 'あり' ? 'あり' : 'なし') + '"]');
+    r.checked = true;
+    if (d.submissionId) submissionId = d.submissionId;
+    unsure = typeof d.unsure === 'string' ? d.unsure : null;
+    maybeTwice = !!d.maybeTwice;
+    $('draftText').textContent = '前の書きかけを戻しました。' +
+      (d.files ? '写真・PDFは残っていないので、もう一度付けてください。' : '') +
+      (unsure !== null ? '前に送った分が届いているかは「予約の履歴」で見られます。' : '');
+    show('draftNote');
+  }
+  ['input', 'change'].forEach(ev => $('formView').addEventListener(ev, saveDraft));
+  $('draftClear').addEventListener('click', () => { resetForm(); window.scrollTo(0, 0); });
+
+  // ───── 送る前の確かめ ─────
+  function ask(msg) {
+    $('askText').textContent = msg;
+    show('askBox');
+    $('askBack').focus();
+    return new Promise(resolve => {
+      const end = v => { hide('askBox'); resolve(v); };
+      $('askBack').onclick = () => end(false);
+      $('askSend').onclick = () => end(true);
+    });
+  }
+
   // ───── 添付ファイル ─────
   $('fileInput').addEventListener('change', async e => {
     const picked = Array.from(e.target.files || []);
@@ -375,6 +461,7 @@
     setPreparing(true);
     try { await addFiles(picked); } finally { setPreparing(false); }
     renderFiles();
+    saveDraft();
   });
   // 読み込みの途中で送ると写真が抜けるので、終わるまで送信ボタンを押せなくする
   function setPreparing(on) {
@@ -450,7 +537,7 @@
       li.appendChild(name);
       const del = document.createElement('button');
       del.type = 'button'; del.textContent = '削除';
-      del.addEventListener('click', () => { files.splice(i, 1); renderFiles(); });
+      del.addEventListener('click', () => { files.splice(i, 1); renderFiles(); saveDraft(); });
       li.appendChild(del);
       ul.appendChild(li);
     });
@@ -494,7 +581,7 @@
     window.scrollTo({ top: 0, behavior: 'smooth' });
   }
   function summaryText(form) {
-    const lines = ['【種別】' + form.type, '【利用者】' + form.user + ' 様', '【日付】' + form.date.replace(/^\d{4}-0?(\d+)-0?(\d+)$/, '$1/$2')];
+    const lines = ['【種別】' + form.type, '【利用者】' + form.user + ' 様', '【日付】' + dateLabel(form.date)];
     if (form.roundTrip) {
       lines.push('【行き】' + ([form.goTime, form.goDetail].filter(Boolean).join(' ') || '無し'));
       if (form.escort) lines.push('【院内付き添い】' + form.escort);
@@ -515,6 +602,14 @@
     const missing = validate(form);
     if (missing.length) { showFormError(missing.join('・') + 'を入力してください。'); return; }
 
+    // 行きも帰りも書いていないと、事務所には「無し・無し」と届く
+    if (form.roundTrip && !form.goTime && !form.goDetail && !form.back) {
+      const go = await ask(form.escort === 'あり'
+        ? '行きの時刻と詳細が空です。\nこのまま送りますか？'
+        : '行きも帰りも空です。\nこのまま送りますか？');
+      if (!go) { $('tripBox').scrollIntoView({ behavior: 'smooth', block: 'center' }); return; }
+    }
+
     const idToken = liff.getIDToken();
     if (!idToken) { showFormError('LINEの確認ができませんでした。フォームを閉じて、もう一度開いてください。'); return; }
 
@@ -528,11 +623,16 @@
     submitting = true;
     $('submitBtn').disabled = true;
     show('sending');
+    // 返事を待つあいだに画面を閉じられても、次に開いたとき「届いたか分からない」と分かるようにする
+    const before = unsure;
+    unsure = body;
+    saveDraft();
     try {
       const data = await post({ action: 'liffSubmit', idToken, submissionId, form, files: sendFiles }, SEND_LIMIT_MS,
         '送信できませんでした。電波の良いところで、もう一度「この内容で送る」を押してください。');
 
       sent = true;
+      clearDraft();
       saveName(form.user);
       $('doneSummary').textContent = summaryText(form);
       $('doneNote').textContent = data.failed
@@ -544,7 +644,8 @@
       hide('formView'); hide('submitBar'); show('doneView');
       window.scrollTo(0, 0);
     } catch (err) {
-      if (err.noAnswer) unsure = body;
+      if (!err.noAnswer) unsure = before;   // 受付箱に断られた＝届いていない
+      saveDraft();
       showFormError(err.message);
     } finally {
       submitting = false;
@@ -561,6 +662,9 @@
     renderFiles();
     renderNames();
     updateType();
+    updateDateNote();
+    clearDraft();
+    hide('draftNote');
     submissionId = newId();
     sent = false;
     unsure = null;
@@ -680,8 +784,10 @@
       location.reload();   // 読み直すと、すぐ上の「ログインしていない」の道を通ってログインし直す
       return;
     }
+    restoreDraft();
     renderNames();
     updateType();
+    updateDateNote();
     hide('loading'); show('tabs'); show('formView'); show('submitBar');
     // リッチメニューから ?tab=history で開いたときは履歴を表示
     if (/[?&]tab=history/.test(location.search) || /tab%3Dhistory|tab=history/.test(location.href)) switchTab('history');
