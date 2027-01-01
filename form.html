@@ -5,8 +5,11 @@
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <title>予約受付</title>
 <link rel="preconnect" href="https://fonts.googleapis.com">
-<link href="https://fonts.googleapis.com/css2?family=BIZ+UDPGothic:wght@400;700&display=swap" rel="stylesheet">
-<script charset="utf-8" src="https://static.line-scdn.net/liff/edge/2/sdk.js"></script>
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<!-- 字の形とLINEの部品は、画面を出すのを待たせずに読む（電波が弱いと真っ白のままになるため） -->
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=BIZ+UDPGothic:wght@400;700&display=swap" media="print" onload="this.media='all'">
+<noscript><link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=BIZ+UDPGothic:wght@400;700&display=swap"></noscript>
+<script defer charset="utf-8" src="https://static.line-scdn.net/liff/edge/2/sdk.js"></script>
 <script>
   // ───────── ここだけ書き換えてください ─────────
   const CONFIG = {
@@ -145,7 +148,7 @@
 
   <div class="field" data-field="user">
     <label class="title" for="user">利用者名<span class="req">必須</span></label>
-    <input type="text" id="user" autocomplete="off" placeholder="例：比嘉 太郎">
+    <input type="text" id="user" maxlength="500" autocomplete="off" placeholder="例：比嘉 太郎">
     <div id="userSuggest" class="suggest hidden" aria-label="利用者名の候補"></div>
   </div>
 
@@ -171,7 +174,7 @@
     </div>
     <div class="field">
       <label class="title" for="place">病院・行き先<span class="opt">任意</span></label>
-      <input type="text" id="place" placeholder="例：那覇市立病院">
+      <input type="text" id="place" maxlength="500" placeholder="例：那覇市立病院">
     </div>
   </div>
 
@@ -182,7 +185,7 @@
       <div class="sub">お迎えの時刻</div>
       <input type="time" id="goTime" step="300" aria-label="行きの時刻">
       <div class="sub">詳細</div>
-      <input type="text" id="goDetail" placeholder="例：自宅迎え→那覇市立病院">
+      <input type="text" id="goDetail" maxlength="500" placeholder="例：自宅迎え→那覇市立病院">
     </div>
     <div class="field" id="escortBox">
       <label class="title">院内付き添い</label>
@@ -193,18 +196,18 @@
     </div>
     <div class="field" id="backBox">
       <label class="title" for="back">帰り<span class="opt">無い場合は空欄</span></label>
-      <input type="text" id="back" placeholder="例：あり／13:00頃">
+      <input type="text" id="back" maxlength="500" placeholder="例：あり／13:00頃">
     </div>
   </div>
 
   <div class="field">
     <label class="title" for="memo">メモ<span class="opt">任意</span></label>
-    <textarea id="memo" placeholder="例：家族から電話で依頼。車いす使用。"></textarea>
+    <textarea id="memo" maxlength="1000" placeholder="例：家族から電話で依頼。車いす使用。"></textarea>
   </div>
 
   <div class="field">
     <label class="title">予約表の写真・PDF<span class="opt">3つまで</span></label>
-    <label class="add-file" id="addFileBtn">＋ 写真・PDFを追加
+    <label class="add-file" id="addFileBtn"><span id="addFileText">＋ 写真・PDFを追加</span>
       <input type="file" id="fileInput" accept="image/*,application/pdf" multiple class="hidden">
     </label>
     <ul class="files" id="fileList"></ul>
@@ -227,7 +230,7 @@
   <div class="center" style="padding-top:24px">
     <div class="done-icon">✅</div>
     <h2 style="margin:12px 0 0">送信しました</h2>
-    <p id="doneNote" style="color:var(--muted);margin:6px 0 0">事務所で確認します。</p>
+    <p id="doneNote" style="white-space:pre-wrap;color:var(--muted);margin:6px 0 0">事務所で確認します。</p>
     <div class="summary" id="doneSummary"></div>
     <button type="button" class="btn" id="againBtn">続けて登録する</button>
     <button type="button" class="btn secondary" id="closeBtn">閉じる</button>
@@ -245,10 +248,40 @@
   let files = [];      // { name, mimeType, data(base64), preview }
   let submitting = false;
   let submissionId = newId();
+  let sent = false;          // 送り終わった内容が入力欄に残っているか
+  let unsure = null;         // 届いたか分からないまま終わった送信の中身（文字にしたもの）
+  let maybeTwice = false;    // 直す前と直したあとの2件が届いているかもしれないか
+  let preparing = false;     // 写真・PDFを読み込んでいる途中か
+  const SEND_LIMIT_MS = 180000;   // 返事を待つ時間（これを過ぎたら、もう一度送れるようにする）
+  const HISTORY_LIMIT_MS = 60000;
 
   function newId() {
     if (window.crypto && crypto.randomUUID) return crypto.randomUUID();
     return Date.now().toString(36) + Math.random().toString(36).slice(2);
+  }
+  // 受付箱に送って返事を受け取る。受付箱から届いた断りの文だけを画面に出す
+  // （通信の失敗の文は端末ごとに違い、iPhone では「Load failed」と英語で出るため）
+  async function post(payload, limitMs, failText) {
+    const ctl = window.AbortController ? new AbortController() : null;
+    const timer = setTimeout(() => { if (ctl) ctl.abort(); }, limitMs);
+    let data;
+    try {
+      const res = await fetch(CONFIG.GAS_URL, {
+        method: 'POST',
+        headers: { 'Content-Type': 'text/plain;charset=utf-8' },   // 事前確認（CORS）を避けるため
+        body: JSON.stringify(payload),
+        signal: ctl ? ctl.signal : undefined
+      });
+      data = await res.json();
+    } catch (e) {
+      const err = new Error(failText);
+      err.noAnswer = true;
+      throw err;
+    } finally {
+      clearTimeout(timer);
+    }
+    if (!data || !data.ok) throw new Error((data && data.message) || failText);
+    return data;
   }
   function show(id) { $(id).classList.remove('hidden'); }
   function hide(id) { $(id).classList.add('hidden'); }
@@ -338,10 +371,24 @@
   $('fileInput').addEventListener('change', async e => {
     const picked = Array.from(e.target.files || []);
     e.target.value = '';
+    if (!picked.length || preparing) return;
+    setPreparing(true);
+    try { await addFiles(picked); } finally { setPreparing(false); }
+    renderFiles();
+  });
+  // 読み込みの途中で送ると写真が抜けるので、終わるまで送信ボタンを押せなくする
+  function setPreparing(on) {
+    preparing = on;
+    $('submitBtn').disabled = on;
+    $('submitBtn').textContent = on ? '写真を準備しています…' : 'この内容で送る';
+    $('fileInput').disabled = on;
+    $('addFileText').textContent = on ? '準備しています…' : '＋ 写真・PDFを追加';
+  }
+  async function addFiles(picked) {
     for (const file of picked) {
       if (files.length >= MAX_FILES) { alert('添付は3つまでです'); break; }
       try {
-        if (file.type === 'application/pdf') {
+        if (file.type === 'application/pdf' || (!file.type && /\.pdf$/i.test(file.name))) {
           if (file.size > MAX_PDF_BYTES) { alert('「' + file.name + '」は大きすぎます（10MBまで）'); continue; }
           files.push({ name: file.name, mimeType: 'application/pdf', data: await readBase64(file) });
         } else if (/^image\//.test(file.type) || /\.(jpe?g|png|heic|heif|webp)$/i.test(file.name)) {
@@ -351,11 +398,10 @@
           alert('「' + file.name + '」は送れません。写真かPDFを選んでください');
         }
       } catch (err) {
-        alert('「' + file.name + '」を読み込めませんでした。別の写真を選ぶか、トーク画面から送ってください');
+        alert('「' + file.name + '」を読み込めませんでした。別の写真を選ぶか、画面を撮った写真（スクリーンショット）を付けてください');
       }
     }
-    renderFiles();
-  });
+  }
 
   function readBase64(file) {
     return new Promise((resolve, reject) => {
@@ -463,7 +509,7 @@
   }
 
   $('submitBtn').addEventListener('click', async () => {
-    if (submitting) return;
+    if (submitting || preparing) return;
     hide('formError');
     const form = collect();
     const missing = validate(form);
@@ -472,33 +518,34 @@
     const idToken = liff.getIDToken();
     if (!idToken) { showFormError('LINEの確認ができませんでした。フォームを閉じて、もう一度開いてください。'); return; }
 
+    const sendFiles = files.map(f => ({ name: f.name, mimeType: f.mimeType, data: f.data }));
+    const body = JSON.stringify([form, sendFiles]);
+    // 受付箱は、同じ番号の2回目を「もう受け付けた」とみなして保存しない。
+    // 届いたか分からないあとに中身を直したときは、番号を新しくして、直した内容も必ず届くようにする
+    const changed = unsure !== null && unsure !== body;
+    if (changed) { submissionId = newId(); maybeTwice = true; }
+
     submitting = true;
     $('submitBtn').disabled = true;
     show('sending');
     try {
-      const res = await fetch(CONFIG.GAS_URL, {
-        method: 'POST',
-        headers: { 'Content-Type': 'text/plain;charset=utf-8' },   // 事前確認（CORS）を避けるため
-        body: JSON.stringify({
-          action: 'liffSubmit', idToken, submissionId, form,
-          files: files.map(f => ({ name: f.name, mimeType: f.mimeType, data: f.data }))
-        })
-      });
-      const data = await res.json();
-      if (!data.ok) throw new Error(data.message || '送信できませんでした。');
+      const data = await post({ action: 'liffSubmit', idToken, submissionId, form, files: sendFiles }, SEND_LIMIT_MS,
+        '送信できませんでした。電波の良いところで、もう一度「この内容で送る」を押してください。');
 
+      sent = true;
       saveName(form.user);
       $('doneSummary').textContent = summaryText(form);
       $('doneNote').textContent = data.failed
-        ? '事務所で確認します。\n※添付のうち' + data.failed + '件は保存できませんでした。トーク画面から送り直してください。'
+        ? '事務所で確認します。\n※添付のうち' + data.failed + '件は保存できませんでした。「続けて登録する」から、同じ利用者名と日付で、写真をもう一度付けて送ってください。'
         : '事務所で確認します。';
+      if (maybeTwice) {
+        $('doneNote').textContent += '\n※直す前の内容も届いていることがあります。「予約の履歴」を見て、2件あれば事務所に伝えてください。';
+      }
       hide('formView'); hide('submitBar'); show('doneView');
       window.scrollTo(0, 0);
     } catch (err) {
-      const msg = err && err.message && !/fetch|network|JSON/i.test(err.message)
-        ? err.message
-        : '送信できませんでした。電波の良いところで、もう一度「この内容で送る」を押してください。';
-      showFormError(msg);
+      if (err.noAnswer) unsure = body;
+      showFormError(err.message);
     } finally {
       submitting = false;
       $('submitBtn').disabled = false;
@@ -515,6 +562,9 @@
     renderNames();
     updateType();
     submissionId = newId();
+    sent = false;
+    unsure = null;
+    maybeTwice = false;
     document.querySelectorAll('.field.invalid').forEach(el => el.classList.remove('invalid'));
     hide('formError');
   }
@@ -534,6 +584,8 @@
     currentTab = tab;
     document.querySelectorAll('.tabs button').forEach(b => b.classList.toggle('active', b.dataset.tab === tab));
     const isForm = tab === 'form';
+    // 送り終わった内容のまま次の予約を入れると、受付箱が「もう受け付けた」とみなして保存しないため、空に戻す
+    if (sent) resetForm();
     hide('doneView');
     $('formView').classList.toggle('hidden', !isForm);
     $('submitBar').classList.toggle('hidden', !isForm);
@@ -548,20 +600,13 @@
     $('histNote').textContent = '';
     $('histList').innerHTML = '<div class="center" style="padding:32px 0"><div class="spinner"></div>読み込み中…</div>';
     try {
-      const res = await fetch(CONFIG.GAS_URL, {
-        method: 'POST',
-        headers: { 'Content-Type': 'text/plain;charset=utf-8' },
-        body: JSON.stringify({ action: 'liffHistory', idToken: liff.getIDToken() })
-      });
-      const data = await res.json();
-      if (!data.ok) throw new Error(data.message || '読み込みに失敗しました。');
-      renderHistory(data);
+      renderHistory(await post({ action: 'liffHistory', idToken: liff.getIDToken() }, HISTORY_LIMIT_MS,
+        '読み込みに失敗しました。電波の良いところで「更新」を押してください。'));
     } catch (err) {
       $('histList').innerHTML = '';
       const box = document.createElement('div');
       box.className = 'error';
-      box.textContent = err && err.message && !/fetch|network|JSON/i.test(err.message)
-        ? err.message : '読み込みに失敗しました。電波の良いところで「更新」を押してください。';
+      box.textContent = err.message;
       $('histList').appendChild(box);
     }
   }
@@ -597,6 +642,18 @@
   }
 
   // ───── 起動 ─────
+  function tokenExpired() {
+    const t = liff.getDecodedIDToken();
+    return !!(t && t.exp && t.exp * 1000 < Date.now() + 60000);
+  }
+  function onceOnly(key) {
+    try {
+      const last = Number(sessionStorage.getItem(key) || 0);
+      if (Date.now() - last < 600000) return false;
+      sessionStorage.setItem(key, String(Date.now()));
+      return true;
+    } catch (e) { return false; }
+  }
   async function start() {
     if (/ここに/.test(CONFIG.LIFF_ID) || /ここに/.test(CONFIG.GAS_URL)) {
       fatal('設定が終わっていません。\nform.html の LIFF_ID と GAS_URL を書き換えてください。');
@@ -616,13 +673,22 @@
       liff.login({ redirectUri: location.href });
       return;
     }
+    // LINEの外のブラウザでは、ログインは残ったまま本人確認の印（1時間）だけ切れ、開き直しても送れない。
+    // そのときは1回だけログインし直す（端末の時計がずれていても、くり返さない）
+    if (!liff.isInClient() && tokenExpired() && onceOnly('relogin')) {
+      liff.logout();
+      location.reload();   // 読み直すと、すぐ上の「ログインしていない」の道を通ってログインし直す
+      return;
+    }
     renderNames();
     updateType();
     hide('loading'); show('tabs'); show('formView'); show('submitBar');
     // リッチメニューから ?tab=history で開いたときは履歴を表示
     if (/[?&]tab=history/.test(location.search) || /tab%3Dhistory|tab=history/.test(location.href)) switchTab('history');
   }
-  start();
+  // LINEの部品（defer）を読み終わってから始める
+  if (document.readyState === 'complete') start();
+  else document.addEventListener('DOMContentLoaded', start);
 })();
 </script>
 </body>
